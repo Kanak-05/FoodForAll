@@ -90,7 +90,7 @@ type FoodTracking = {
 
 
 
-function App({ accounts, onUpdateAccountStatus, onSignOut }: AppProps) {
+function App({ accounts, onSignOut }: AppProps) {
   const [activePage, setActivePage] = useState("Dashboard");
   const [showNotifications, setShowNotifications] = useState(false);
 
@@ -442,7 +442,6 @@ const pendingNGORequests = ngoRequests.filter(
     { name: "Dashboard", icon: "▦" },
     { name: "Food Donations", icon: "🍱" },
     { name: "NGO Requests", icon: "🤝" },
-    { name: "Account Approvals", icon: "🛡️" },
     { name: "Volunteers", icon: "🚚" },
     { name: "Food Tracking", icon: "📍" },
     { name: "Predictions", icon: "📊" },
@@ -769,77 +768,6 @@ const pendingNGORequests = ngoRequests.filter(
           )}
         </section>
       )}
-
-        {activePage === "Account Approvals" && (
-          <>
-            <section className="stats-grid">
-              <div className="stat-card">
-                <p>Pending Registrations</p>
-                <h2>{accounts.filter((account) => account.status === "Pending").length}</h2>
-                <small>NGO and volunteer accounts awaiting review</small>
-              </div>
-              <div className="stat-card">
-                <p>Approved Accounts</p>
-                <h2>{accounts.filter((account) => account.status === "Approved" && account.role !== "Coordinator").length}</h2>
-                <small>Donors, NGOs and volunteers</small>
-              </div>
-              <div className="stat-card">
-                <p>Rejected Registrations</p>
-                <h2>{accounts.filter((account) => account.status === "Rejected").length}</h2>
-                <small>Registrations not approved</small>
-              </div>
-            </section>
-
-            <section className="panel ngo-panel">
-              <div className="panel-heading">
-                <div>
-                  <h2>NGO & Volunteer Account Approvals</h2>
-                  <p>Review registration details before granting platform access.</p>
-                </div>
-              </div>
-
-              <div className="ngo-request-list">
-                {accounts.filter((account) => account.role === "NGO" || account.role === "Volunteer").length === 0 ? (
-                  <p className="empty-message">No NGO or volunteer registrations yet.</p>
-                ) : (
-                  accounts
-                    .filter((account) => account.role === "NGO" || account.role === "Volunteer")
-                    .map((account) => (
-                      <div className="ngo-request-card" key={account.email}>
-                        <div className="ngo-request-main">
-                          <div className="ngo-icon">{account.role === "NGO" ? "🤝" : "🚚"}</div>
-                          <div className="ngo-details">
-                            <h3>{account.businessName || account.name}</h3>
-                            <p>{account.role} · Contact: {account.name}</p>
-                            <small>{account.email} · {account.phone || "No phone provided"}</small>
-                            <small>📍 {account.serviceArea || account.address || "No location provided"}</small>
-                            {account.role === "NGO" && (
-                              <small>Registration No: {account.registrationNumber || "Not provided"} · People served: {account.peopleServed || "Not provided"}</small>
-                            )}
-                            {account.role === "Volunteer" && (
-                              <small>Availability: {account.availability || "Not provided"} · Vehicle: {account.vehicleAvailable || "Not provided"}</small>
-                            )}
-                          </div>
-                        </div>
-                        <div className="ngo-actions">
-                          <span className={`ngo-status ${account.status.toLowerCase()}`}>{account.status}</span>
-                          {account.status === "Pending" && (
-                            <div className="ngo-action-buttons">
-                              <button className="approve-button" onClick={() => void onUpdateAccountStatus(account.email, "Approved")}>Approve</button>
-                              <button className="reject-button" onClick={() => {
-                                const reason = window.prompt("Enter a reason for rejection.");
-                                if (reason?.trim()) void onUpdateAccountStatus(account.email, "Rejected", reason.trim());
-                              }}>Reject</button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                )}
-              </div>
-            </section>
-          </>
-        )}
 
         {activePage === "NGO Requests" && (
           <>
