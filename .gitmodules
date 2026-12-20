@@ -1,0 +1,4 @@
+[submodule "Catalysts"]
+    path = Catalysts
+    url = https://github.com/Kanak-05/Catalysts.git
+    branch = feature/aws-foundation
