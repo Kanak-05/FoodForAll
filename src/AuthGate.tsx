@@ -1,17 +1,39 @@
 import { useEffect, useState } from "react";
+import {
+  confirmSignUp,
+  fetchAuthSession,
+  signIn,
+  signOut as cognitoSignOut,
+  signUp,
+} from "aws-amplify/auth";
 import App, { type RegisteredAccount } from "./App";
 import DonorDashboard from "./DonorDashboard";
 import NGODashboard from "./NGODashboard";
+import VolunteerDashboard from "./VolunteerDashboard";
 import "./Auth.css";
-import { publishCoordinatorNotification } from "./notificationService";
+import {
+  approveUser,
+  createMyProfile,
+  getMyProfile,
+  listCoordinatorVolunteers,
+  listPendingUsers,
+  rejectUser,
+  type BackendUserProfile,
+} from "./backendApi";
 
 type UserRole = "Donor" | "NGO" | "Volunteer" | "Coordinator";
 type AccountStatus = "Pending" | "Approved" | "Rejected";
+const roleLabels: Record<BackendUserProfile["role"], UserRole> = {
+  DONOR: "Donor",
+  NGO: "NGO",
+  VOLUNTEER: "Volunteer",
+  COORDINATOR: "Coordinator",
+};
 
 type User = {
+  userId: string;
   name: string;
   email: string;
-  password: string;
   role: UserRole;
   status: AccountStatus;
   businessName?: string;
@@ -24,67 +46,32 @@ type User = {
   vehicleAvailable?: string;
 };
 
-const demoUsers: User[] = [
-  {
-    name: "Admin User",
-    email: "admin@festiverescue.com",
-    password: "Admin123!",
-    role: "Coordinator",
-    status: "Approved",
-  },
-  {
-    name: "Demo Donor",
-    email: "donor@festiverescue.com",
-    password: "Donor123!",
-    role: "Donor",
-    status: "Approved",
-  },
-  {
-    name: "Demo NGO",
-    email: "ngo@festiverescue.com",
-    password: "Ngo12345!",
-    role: "NGO",
-    status: "Approved",
-  },
-  {
-    name: "Demo Volunteer",
-    email: "volunteer@festiverescue.com",
-    password: "Volunteer123!",
-    role: "Volunteer",
-    status: "Approved",
-  },
-];
+const roleFromProfile = (role: BackendUserProfile["role"]): UserRole => roleLabels[role];
+
+const userFromProfile = (profile: BackendUserProfile): User => ({
+  userId: profile.userId,
+  name: profile.fullName,
+  email: profile.email,
+  role: roleFromProfile(profile.role),
+  status: profile.status === "APPROVED" ? "Approved" : profile.status === "REJECTED" ? "Rejected" : "Pending",
+  businessName: profile.businessName,
+  registrationNumber: profile.registrationNumber,
+  phone: profile.phone,
+  address: profile.address,
+  serviceArea: profile.serviceArea,
+  peopleServed: profile.peopleServed,
+  availability: profile.availability,
+  vehicleAvailable: profile.vehicleAvailable,
+});
 
 export default function AuthGate() {
-  const [users, setUsers] = useState<User[]>(() => {
-    try {
-      const savedUsers = localStorage.getItem("festiveFoodRescueUsers");
-      if (savedUsers) {
-        const parsedUsers = JSON.parse(savedUsers) as User[];
-        if (Array.isArray(parsedUsers)) {
-          // Keep the single built-in Coordinator account available.
-          const coordinator = demoUsers.find((user) => user.role === "Coordinator")!;
-          const nonCoordinatorUsers = parsedUsers.filter(
-            (user) => user.role !== "Coordinator"
-          );
-          return [coordinator, ...nonCoordinatorUsers];
-        }
-      }
-    } catch (error) {
-      console.error("Could not load saved accounts:", error);
-    }
-    return demoUsers;
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("festiveFoodRescueUsers", JSON.stringify(users));
-    } catch (error) {
-      console.error("Could not save accounts:", error);
-    }
-  }, [users]);
+  const [coordinatorUsers, setCoordinatorUsers] = useState<User[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isRegistering, setIsRegistering] = useState(false);
+  const [awaitingConfirmation, setAwaitingConfirmation] = useState(false);
+  const [emailConfirmed, setEmailConfirmed] = useState(false);
+  const [confirmationCode, setConfirmationCode] = useState("");
+  const [isSessionLoading, setIsSessionLoading] = useState(true);
   const [error, setError] = useState("");
   const [pendingMessage, setPendingMessage] = useState("");
   const [loginRole, setLoginRole] = useState<UserRole | "">("");
@@ -104,7 +91,38 @@ export default function AuthGate() {
     vehicleAvailable: "No",
   });
 
-  const handleLogin = (event: React.FormEvent<HTMLFormElement>) => {
+  const loadCoordinatorUsers = async () => {
+    const [pending, volunteers] = await Promise.all([
+      listPendingUsers(),
+      listCoordinatorVolunteers(),
+    ]);
+    const uniqueProfiles = new Map<string, BackendUserProfile>();
+    [...pending, ...volunteers].forEach((profile) => uniqueProfiles.set(profile.userId, profile));
+    setCoordinatorUsers([...uniqueProfiles.values()].map(userFromProfile));
+  };
+
+  useEffect(() => {
+    let active = true;
+    const restoreSession = async () => {
+      try {
+        const session = await fetchAuthSession();
+        if (!session.tokens?.idToken || !active) return;
+        const profile = await getMyProfile();
+        if (!active) return;
+        const user = userFromProfile(profile);
+        setCurrentUser(user);
+        if (user.role === "Coordinator") await loadCoordinatorUsers();
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : "Could not restore your session.");
+      } finally {
+        if (active) setIsSessionLoading(false);
+      }
+    };
+    void restoreSession();
+    return () => { active = false; };
+  }, []);
+
+  const handleLogin = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError("");
     setPendingMessage("");
@@ -114,38 +132,34 @@ export default function AuthGate() {
       return;
     }
 
-    const user = users.find(
-      (item) =>
-        item.email.toLowerCase() === form.email.toLowerCase() &&
-        item.password === form.password
-    );
-
-    if (!user) {
-      setError("Incorrect email or password.");
-      return;
+    try {
+      const result = await signIn({ username: form.email.trim().toLowerCase(), password: form.password });
+      if (!result.isSignedIn) {
+        setError("Additional sign-in verification is required. Complete the Cognito verification flow and try again.");
+        return;
+      }
+      const profile = await getMyProfile();
+      const user = userFromProfile(profile);
+      if (user.role !== loginRole) {
+        await cognitoSignOut();
+        setError(`This account is registered as ${user.role}. Select the correct role.`);
+        return;
+      }
+      if (user.status !== "Approved") {
+        await cognitoSignOut();
+        setError(user.status === "Pending"
+          ? "Your account is awaiting Coordinator approval."
+          : "This registration was not approved. Please contact the Coordinator.");
+        return;
+      }
+      setCurrentUser(user);
+      if (user.role === "Coordinator") await loadCoordinatorUsers();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Sign-in failed.");
     }
-
-    if (user.role !== loginRole) {
-      setError(
-        `This account is registered as ${user.role}. Please select the correct role.`
-      );
-      return;
-    }
-
-    if (user.status === "Pending") {
-      setError("Your account is awaiting Coordinator approval.");
-      return;
-    }
-
-    if (user.status === "Rejected") {
-      setError("This registration was not approved. Please contact the Coordinator.");
-      return;
-    }
-
-    setCurrentUser(user);
   };
 
-  const handleRegister = (event: React.FormEvent<HTMLFormElement>) => {
+  const handleRegister = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError("");
     setPendingMessage("");
@@ -155,106 +169,123 @@ export default function AuthGate() {
       return;
     }
 
-    if (
-      users.some(
-        (item) => item.email.toLowerCase() === form.email.toLowerCase()
-      )
-    ) {
-      setError("This email is already registered.");
-      return;
-    }
-
-    const newUser: User = {
-      name: form.name,
-      email: form.email,
-      password: form.password,
-      role: form.role,
-      status: form.role === "Donor" ? "Approved" : "Pending",
-      businessName: form.businessName,
-      registrationNumber: form.registrationNumber,
-      phone: form.phone,
-      address: form.address,
-      serviceArea: form.serviceArea,
-      peopleServed: form.peopleServed,
-      availability: form.availability,
-      vehicleAvailable: form.vehicleAvailable,
-    };
-
-    setUsers((previous) => [...previous, newUser]);
-    if (newUser.role === "NGO") {
-      publishCoordinatorNotification({
-        eventKey: `ngo-registration-approval-${newUser.email.toLowerCase()}`,
-        category: "approval",
-        title: "NGO registration needs approval",
-        message: `${newUser.businessName || newUser.name} submitted an NGO registration for coordinator review.`,
-        targetPage: "Account Approvals",
+    try {
+      await signUp({
+        username: form.email.trim().toLowerCase(),
+        password: form.password,
+        options: {
+          userAttributes: { email: form.email.trim().toLowerCase() },
+        },
       });
+      setAwaitingConfirmation(true);
+      setPendingMessage("A verification code has been sent to your email.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Registration failed.");
     }
-    if (newUser.role === "Volunteer") {
-      publishCoordinatorNotification({
-        eventKey: `volunteer-registration-${newUser.email.toLowerCase()}`,
-        category: "volunteer",
-        title: "New volunteer registration",
-        message: `${newUser.name} registered as a volunteer${newUser.serviceArea ? ` in ${newUser.serviceArea}` : ""}. Account approval is pending.`,
-        targetPage: "Account Approvals",
-      });
-      publishCoordinatorNotification({
-        eventKey: `volunteer-approval-${newUser.email.toLowerCase()}`,
-        category: "approval",
-        title: "Volunteer approval required",
-        message: `Review ${newUser.name}'s volunteer registration and approve or reject access.`,
-        targetPage: "Account Approvals",
-      });
-    }
+  };
 
-    if (newUser.status === "Pending") {
-      setPendingMessage(
-        "Registration submitted successfully. Your account is awaiting Coordinator approval. You can sign in after approval."
-      );
+  const handleConfirmRegistration = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError("");
+    try {
+      if (!emailConfirmed) {
+        await confirmSignUp({
+          username: form.email.trim().toLowerCase(),
+          confirmationCode: confirmationCode.trim(),
+        });
+        setEmailConfirmed(true);
+      }
+      const session = await fetchAuthSession();
+      if (!session.tokens?.idToken) {
+        const result = await signIn({ username: form.email.trim().toLowerCase(), password: form.password });
+        if (!result.isSignedIn) throw new Error("Complete Cognito sign-in verification before continuing.");
+      }
+      let profile: BackendUserProfile;
+      try {
+        profile = await createMyProfile({
+          role: form.role.toUpperCase() as "DONOR" | "NGO" | "VOLUNTEER",
+          fullName: form.name.trim(),
+          phone: form.phone,
+          businessName: form.businessName,
+          registrationNumber: form.registrationNumber,
+          address: form.address,
+          serviceArea: form.serviceArea,
+          peopleServed: form.peopleServed,
+          availability: form.availability,
+          vehicleAvailable: form.vehicleAvailable,
+        });
+      } catch (createError) {
+        try {
+          profile = await getMyProfile();
+        } catch {
+          throw createError;
+        }
+      }
+      setCurrentUser(userFromProfile(profile));
+      setEmailConfirmed(false);
+      setAwaitingConfirmation(false);
       setIsRegistering(false);
-      setForm({
-        name: "",
-        email: "",
-        password: "",
-        role: "Donor",
-        businessName: "",
-        registrationNumber: "",
-        phone: "",
-        address: "",
-        serviceArea: "",
-        peopleServed: "",
-        availability: "Available",
-        vehicleAvailable: "No",
-      });
+      setPendingMessage("");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Email verification failed.");
+    }
+  };
+
+  const updateAccountStatus = async (
+    email: string,
+    status: "Approved" | "Rejected",
+    reason?: string
+  ) => {
+    const target = coordinatorUsers.find((user) => user.email.toLowerCase() === email.toLowerCase());
+    if (!target) {
+      setError("Could not locate the user profile to update.");
       return;
     }
-
-    setCurrentUser(newUser);
+    try {
+      if (status === "Approved") await approveUser(target.userId);
+      else await rejectUser(target.userId, reason || "");
+      await loadCoordinatorUsers();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not update account status.");
+    }
   };
 
-  const updateAccountStatus = (
-    email: string,
-    status: "Approved" | "Rejected"
-  ) => {
-    setUsers((previous) =>
-      previous.map((user) =>
-        user.email.toLowerCase() === email.toLowerCase()
-          ? { ...user, status }
-          : user
-      )
-    );
+  const coordinatorAccounts: RegisteredAccount[] = coordinatorUsers.map((user) => ({
+    name: user.name,
+    email: user.email,
+    userId: user.userId,
+    role: user.role,
+    status: user.status,
+    businessName: user.businessName,
+    registrationNumber: user.registrationNumber,
+    phone: user.phone,
+    address: user.address,
+    serviceArea: user.serviceArea,
+    peopleServed: user.peopleServed,
+    availability: user.availability,
+    vehicleAvailable: user.vehicleAvailable,
+  }));
+
+  const handleSignOut = async () => {
+    try {
+      await cognitoSignOut();
+      setCurrentUser(null);
+      setCoordinatorUsers([]);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not sign out.");
+    }
   };
 
-  const coordinatorAccounts: RegisteredAccount[] = users.map(
-    ({ password: _password, ...account }) => account
-  );
+  if (isSessionLoading) {
+    return <div className="auth-page"><div className="auth-card">Restoring your secure session…</div></div>;
+  }
 
   if (currentUser?.role === "Coordinator") {
     return (
       <App
         accounts={coordinatorAccounts}
         onUpdateAccountStatus={updateAccountStatus}
-        onSignOut={() => setCurrentUser(null)}
+        onSignOut={() => void handleSignOut()}
       />
     );
   }
@@ -263,31 +294,21 @@ export default function AuthGate() {
     return (
       <DonorDashboard
         userName={currentUser.name}
-        onSignOut={() => setCurrentUser(null)}
+        onSignOut={() => void handleSignOut()}
       />
     );
   }
 
   if (currentUser?.role === "NGO") {
-  return <NGODashboard />;
+    return <NGODashboard profile={currentUser} />;
 }
 
 if (currentUser?.role === "Volunteer") {
   return (
-    <div className="role-dashboard">
-      <div className="role-card">
-        <div className="auth-logo">♻</div>
-        <p className="auth-tag">FESTIVE FOOD RESCUE</p>
-        <h1>Welcome, {currentUser.name}!</h1>
-        <p>You are signed in as <strong>Volunteer</strong>.</p>
-        <div className="role-message">
-          Your Volunteer Dashboard will be connected next.
-        </div>
-        <button className="auth-button" onClick={() => setCurrentUser(null)}>
-          Sign Out
-        </button>
-      </div>
-    </div>
+    <VolunteerDashboard
+      userName={currentUser.name}
+      onSignOut={() => void handleSignOut()}
+    />
   );
 }
 
@@ -297,15 +318,28 @@ if (currentUser?.role === "Volunteer") {
         <div className="auth-logo">♻</div>
         <p className="auth-tag">FESTIVE FOOD RESCUE</p>
 
-        <h1>{isRegistering ? "Create Account" : "Welcome Back"}</h1>
+        <h1>{awaitingConfirmation ? "Verify Your Email" : isRegistering ? "Create Account" : "Welcome Back"}</h1>
         <p className="auth-subtitle">
-          {isRegistering
+          {awaitingConfirmation
+            ? "Enter the confirmation code sent to your email."
+            : isRegistering
             ? "Register for your role in the food rescue network."
             : "Sign in to your food rescue account."}
         </p>
 
-        <form onSubmit={isRegistering ? handleRegister : handleLogin}>
-          {isRegistering && (
+        <form onSubmit={awaitingConfirmation ? handleConfirmRegistration : isRegistering ? handleRegister : handleLogin}>
+          {awaitingConfirmation && (
+            <label>
+              Email verification code
+              <input
+                autoComplete="one-time-code"
+                required
+                value={confirmationCode}
+                onChange={(event) => setConfirmationCode(event.target.value)}
+              />
+            </label>
+          )}
+          {isRegistering && !awaitingConfirmation && (
             <>
               <label>
                 Register As
@@ -496,9 +530,9 @@ if (currentUser?.role === "Volunteer") {
                 <input
                   required
                   type="password"
-                  minLength={8}
+                  minLength={12}
                   value={form.password}
-                  placeholder="Minimum 8 characters"
+                  placeholder="At least 12 characters"
                   onChange={(event) =>
                     setForm({ ...form, password: event.target.value })
                   }
@@ -507,7 +541,7 @@ if (currentUser?.role === "Volunteer") {
             </>
           )}
 
-          {!isRegistering && (
+          {!isRegistering && !awaitingConfirmation && (
             <>
               <label>
                 Email Address
@@ -558,11 +592,11 @@ if (currentUser?.role === "Volunteer") {
           {pendingMessage && <p className="role-message">{pendingMessage}</p>}
 
           <button className="auth-button" type="submit">
-            {isRegistering ? "Create Account" : "Sign In"}
+            {awaitingConfirmation ? emailConfirmed ? "Retry Profile Setup" : "Verify Email and Continue" : isRegistering ? "Create Account" : "Sign In"}
           </button>
         </form>
 
-        <p className="auth-switch">
+        {!awaitingConfirmation && <p className="auth-switch">
           {isRegistering
             ? "Already have an account?"
             : "New to Festive Food Rescue?"}
@@ -576,7 +610,7 @@ if (currentUser?.role === "Volunteer") {
           >
             {isRegistering ? "Sign In" : "Register"}
           </button>
-        </p>
+        </p>}
 
         <p className="auth-footer">
           Together, we can reduce food waste and feed more people.

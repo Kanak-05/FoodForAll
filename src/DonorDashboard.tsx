@@ -1,14 +1,28 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import "./App.css";
-import { publishCoordinatorNotification } from "./notificationService";
+import {
+  cancelDonation,
+  createDonation,
+  listDonorTracking,
+  listNotifications,
+  listMyDonations,
+  updateDonation,
+  type BackendNotification,
+  type BackendTracking,
+} from "./backendApi";
+import RoleNotifications from "./RoleNotifications";
 
 type Donation = {
-  id: number;
+  id: string;
+  donationId?: string;
   name: string;
   quantity: number;
   location: string;
+  category: string;
+  preparedAt: string;
   expiryAt: string;
+  safetyNotes: string;
   status: string;
 };
 
@@ -20,14 +34,51 @@ type Props = {
 export default function DonorDashboard({ userName, onSignOut }: Props) {
   const [activePage, setActivePage] = useState("Dashboard");
   const [showForm, setShowForm] = useState(false);
+  const [editingDonation, setEditingDonation] = useState<Donation | null>(null);
   const [donations, setDonations] = useState<Donation[]>([]);
   const [form, setForm] = useState({
     name: "",
     quantity: "",
     location: "",
+    category: "Meals",
+    preparedAt: "",
     expiryAt: "",
+    safetyNotes: "",
   });
   const [error, setError] = useState("");
+  const [tracking, setTracking] = useState<BackendTracking[]>([]);
+  const [notificationCount, setNotificationCount] = useState(0);
+
+  useEffect(() => {
+    Promise.all([listMyDonations(), listDonorTracking(), listNotifications()])
+      .then(([items, trackingItems, notifications]) => {
+        setDonations(items.map((item) => ({
+        id: item.donationId,
+        donationId: item.donationId,
+        name: item.name,
+        quantity: item.quantity,
+        location: item.location,
+        category: item.category,
+        preparedAt: item.preparedAt,
+        expiryAt: item.expiryAt,
+        safetyNotes: item.safetyNotes || "",
+        status: item.status === "AVAILABLE" ? "Available" : "Cancelled",
+        })));
+        setTracking(trackingItems);
+        setNotificationCount(notifications.filter((item: BackendNotification) => !item.read).length);
+      })
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Unable to load donations."));
+  }, []);
+
+  useEffect(() => {
+    const refreshNotificationCount = () => {
+      listNotifications()
+        .then((items) => setNotificationCount(items.filter((item) => !item.read).length))
+        .catch((caught) => setError(caught instanceof Error ? caught.message : "Unable to refresh notifications."));
+    };
+    window.addEventListener("backend-notifications-change", refreshNotificationCount);
+    return () => window.removeEventListener("backend-notifications-change", refreshNotificationCount);
+  }, []);
 
   const menuItems = [
     { name: "Dashboard", icon: "▦" },
@@ -37,7 +88,7 @@ export default function DonorDashboard({ userName, onSignOut }: Props) {
     { name: "Notifications", icon: "🔔" },
   ];
 
-  const addDonation = (event: React.FormEvent<HTMLFormElement>) => {
+  const addDonation = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError("");
 
@@ -45,36 +96,78 @@ export default function DonorDashboard({ userName, onSignOut }: Props) {
       setError("Expiry time must be in the future.");
       return;
     }
-
-    const newDonation: Donation = {
-      id: Date.now(),
-      name: form.name,
-      quantity: Number(form.quantity),
-      location: form.location,
-      expiryAt: form.expiryAt,
-      status: "Available",
-    };
-
-    setDonations((previous) => [newDonation, ...previous]);
-    publishCoordinatorNotification({
-      eventKey: `donor-donation-${newDonation.id}`,
-      category: "donation",
-      title: "New food donation",
-      message: `${userName} submitted ${newDonation.quantity} meals of ${newDonation.name} for pickup at ${newDonation.location}.`,
-      targetPage: "Food Donations",
-    });
-    if (new Date(newDonation.expiryAt).getTime() - Date.now() <= 2 * 60 * 60 * 1000) {
-      publishCoordinatorNotification({
-        eventKey: `donor-donation-expiry-${newDonation.id}`,
-        category: "urgent",
-        title: "Food approaching expiry",
-        message: `${newDonation.name} from ${userName} is due to expire within two hours.`,
-        targetPage: "Food Donations",
-      });
+    if (form.preparedAt && new Date(form.preparedAt) > new Date()) {
+      setError("Preparation time cannot be in the future.");
+      return;
     }
-    setForm({ name: "", quantity: "", location: "", expiryAt: "" });
-    setShowForm(false);
-    setActivePage("My Donations");
+    if (form.preparedAt && new Date(form.expiryAt) <= new Date(form.preparedAt)) {
+      setError("Expiry must be later than preparation time.");
+      return;
+    }
+
+    try {
+      const body = {
+        name: form.name,
+        quantity: Number(form.quantity),
+        location: form.location,
+        category: form.category,
+        preparedAt: form.preparedAt,
+        expiryAt: form.expiryAt,
+        safetyNotes: form.safetyNotes,
+      };
+      if (editingDonation?.donationId) await updateDonation(editingDonation.donationId, body);
+      else await createDonation(body);
+      const items = await listMyDonations();
+      setDonations(items.map((item) => ({
+        id: item.donationId,
+        donationId: item.donationId,
+        name: item.name,
+        quantity: item.quantity,
+        location: item.location,
+        category: item.category,
+        preparedAt: item.preparedAt,
+        expiryAt: item.expiryAt,
+        safetyNotes: item.safetyNotes || "",
+        status: item.status === "AVAILABLE" ? "Available" : "Cancelled",
+      })));
+      setForm({ name: "", quantity: "", location: "", category: "Meals", preparedAt: "", expiryAt: "", safetyNotes: "" });
+      setEditingDonation(null);
+      setShowForm(false);
+      setActivePage("My Donations");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to save donation.");
+    }
+  };
+
+  const editDonation = async (item: Donation) => {
+    if (!item.donationId) return;
+    setEditingDonation(item);
+    setForm({
+      name: item.name,
+      quantity: String(item.quantity),
+      location: item.location,
+      category: item.category || "Meals",
+      preparedAt: item.preparedAt ? new Date(item.preparedAt).toISOString().slice(0, 16) : "",
+      expiryAt: new Date(item.expiryAt).toISOString().slice(0, 16),
+      safetyNotes: item.safetyNotes,
+    });
+    setShowForm(true);
+    setActivePage("Add Food Donation");
+  };
+
+  const cancelDonationItem = async (item: Donation) => {
+    if (!item.donationId) return;
+    if (!window.confirm("Cancel this donation?")) return;
+    try {
+      await cancelDonation(item.donationId);
+      setDonations((previous) =>
+        previous.map((entry) => entry.donationId === item.donationId
+          ? { ...entry, status: "Cancelled" }
+          : entry)
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to cancel donation.");
+    }
   };
 
   const openAddForm = () => {
@@ -138,6 +231,7 @@ export default function DonorDashboard({ userName, onSignOut }: Props) {
           <div className="topbar-actions">
             <button className="notification" onClick={() => setActivePage("Notifications")}>
               ♧
+              {notificationCount > 0 && <span className="notification-badge">{notificationCount}</span>}
             </button>
             <div className="top-avatar">{userName.charAt(0).toUpperCase()}</div>
           </div>
@@ -179,8 +273,8 @@ export default function DonorDashboard({ userName, onSignOut }: Props) {
               <div className="stat-card">
                 <div className="stat-top"><span className="stat-icon blue">🚚</span></div>
                 <p>Completed Pickups</p>
-                <h2>0</h2>
-                <small>Pickup records will appear here</small>
+                <h2>{tracking.filter((item) => item.status === "DELIVERED").length}</h2>
+                <small>Donations delivered to NGOs</small>
               </div>
             </section>
 
@@ -232,10 +326,25 @@ export default function DonorDashboard({ userName, onSignOut }: Props) {
                   onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
               </label>
 
+              <label>
+                Food Category *
+                <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+                  <option>Meals</option><option>Rice & Biryani</option><option>Bakery</option>
+                  <option>Fruits</option><option>Snacks</option><option>Other</option>
+                </select>
+              </label>
+
               <label className="full-field">
-                Pickup Location *
+                Pickup Address *
                 <input required value={form.location} placeholder="Area, city"
                   onChange={(e) => setForm({ ...form, location: e.target.value })} />
+              </label>
+
+              <label>
+                Prepared At *
+                <input required type="datetime-local" value={form.preparedAt}
+                  max={new Date().toISOString().slice(0, 16)}
+                  onChange={(e) => setForm({ ...form, preparedAt: e.target.value })} />
               </label>
 
               <label className="full-field">
@@ -245,14 +354,18 @@ export default function DonorDashboard({ userName, onSignOut }: Props) {
                   onChange={(e) => setForm({ ...form, expiryAt: e.target.value })} />
               </label>
 
+              <label className="full-field">
+                Food safety details *
+                <textarea required value={form.safetyNotes} maxLength={1000}
+                  onChange={(e) => setForm({ ...form, safetyNotes: e.target.value })} />
+              </label>
+
               <div className="full-field form-actions">
                 <button type="button" className="cancel-button"
-                  onClick={() => { setShowForm(false); setActivePage("Dashboard"); }}>
+                  onClick={() => { setShowForm(false); setEditingDonation(null); setActivePage("Dashboard"); }}>
                   Cancel
                 </button>
-                <button type="submit" className="primary-button">
-                  Save Food Donation
-                </button>
+                <button type="submit" className="primary-button">{editingDonation ? "Save Changes" : "Save Food Donation"}</button>
               </div>
             </form>
           </section>
@@ -287,6 +400,12 @@ export default function DonorDashboard({ userName, onSignOut }: Props) {
                     <div className="food-status">
                       <span className="available">{item.status}</span>
                     </div>
+                    {item.status === "Available" && (
+                      <div className="ngo-actions">
+                        <button className="approve-button" onClick={() => void editDonation(item)}>Edit</button>
+                        <button className="reject-button" onClick={() => void cancelDonationItem(item)}>Cancel</button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -299,17 +418,22 @@ export default function DonorDashboard({ userName, onSignOut }: Props) {
             <div className="panel-heading">
               <div><h2>Pickup Status</h2><p>Track collection of your donated food.</p></div>
             </div>
-            <p className="empty-message">Pickup updates will appear here once an NGO request is approved and a volunteer is assigned.</p>
+            {tracking.length === 0 ? <p className="empty-message">No pickups have been assigned yet.</p> : tracking.map((item) => (
+              <article className="ngo-request-card" key={item.assignmentId}>
+                <div>
+                  <h3>{item.foodName}</h3>
+                  <p>{item.quantity} meals for {item.ngoName}</p>
+                  <p>Status: <strong>{item.status.replaceAll("_", " ")}</strong></p>
+                  <small>Pickup: {item.pickupLocation} · Delivery: {item.deliveryLocation}</small>
+                  <ol>{item.timeline.map((trackingEvent) => <li key={trackingEvent.eventId}>{trackingEvent.status.replaceAll("_", " ")} — {new Date(trackingEvent.createdAt).toLocaleString()}</li>)}</ol>
+                </div>
+              </article>
+            ))}
           </section>
         )}
 
         {activePage === "Notifications" && (
-          <section className="panel" style={{ marginTop: "24px", padding: "28px" }}>
-            <div className="panel-heading">
-              <div><h2>Notifications</h2><p>Updates about your donations and pickups.</p></div>
-            </div>
-            <p className="empty-message">You have no new notifications.</p>
-          </section>
+          <RoleNotifications onNavigate={setActivePage} />
         )}
 
         <footer className="footer">

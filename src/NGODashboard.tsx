@@ -1,10 +1,20 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { publishCoordinatorNotification } from "./notificationService";
+import {
+  createNgoRequest,
+  listDonations,
+  listMyNgoRequests,
+  listNgoDeliveries,
+  listNotifications,
+  type BackendNotification,
+  type BackendTracking,
+} from "./backendApi";
+import RoleNotifications from "./RoleNotifications";
 
 type FoodDonation = {
   id: number;
+  backendId?: string;
   name: string;
   category: string;
   quantity: number;
@@ -14,6 +24,7 @@ type FoodDonation = {
 
 type FoodRequest = {
   id: number;
+  requestId: string;
   foodName: string;
   quantity: number;
   beneficiaries: number;
@@ -22,7 +33,20 @@ type FoodRequest = {
   requestedAt: string;
 };
 
-export default function NGODashboard() {
+type Props = {
+  profile: {
+    name: string;
+    email: string;
+    businessName?: string;
+    registrationNumber?: string;
+    phone?: string;
+    address?: string;
+    serviceArea?: string;
+    peopleServed?: string;
+  };
+};
+
+export default function NGODashboard({ profile }: Props) {
   const [activeTab, setActiveTab] = useState("Dashboard");
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
@@ -35,24 +59,48 @@ export default function NGODashboard() {
   const [beneficiaries, setBeneficiaries] = useState("");
   const [requestMessage, setRequestMessage] = useState("");
 
-  const [donations] = useState<FoodDonation[]>([
-    {
-      id: 1,
-      name: "Fresh Vegetable Meals",
-      category: "Vegetarian",
-      quantity: 100,
-      location: "Pune",
-      expiry: "Today, 9 PM",
-    },
-    {
-      id: 2,
-      name: "Fresh Bread Packets",
-      category: "Bakery",
-      quantity: 50,
-      location: "Hadapsar",
-      expiry: "Today, 10 PM",
-    },
-  ]);
+  const [donations, setDonations] = useState<FoodDonation[]>([]);
+  const [backendError, setBackendError] = useState("");
+  const [deliveries, setDeliveries] = useState<BackendTracking[]>([]);
+  const [notificationCount, setNotificationCount] = useState(0);
+
+  useEffect(() => {
+    Promise.all([listDonations(), listMyNgoRequests(), listNgoDeliveries(), listNotifications()])
+      .then(([donationItems, requestItems, deliveryItems, notificationItems]) => {
+        setDonations(donationItems.map((item, index) => ({
+          id: index + 1,
+          backendId: item.donationId,
+          name: item.name,
+          category: item.category,
+          quantity: item.remainingQuantity,
+          location: item.location,
+          expiry: new Date(item.expiryAt).toLocaleString(),
+        })));
+        setRequests(requestItems.map((item, index) => ({
+          id: index + 1,
+          requestId: item.requestId,
+          foodName: item.foodName,
+          quantity: item.quantity,
+          beneficiaries: item.beneficiaries || 0,
+          message: item.message || "",
+          status: item.status.charAt(0) + item.status.slice(1).toLowerCase(),
+          requestedAt: new Date(item.createdAt).toLocaleString(),
+        })));
+        setDeliveries(deliveryItems);
+        setNotificationCount(notificationItems.filter((item: BackendNotification) => !item.read).length);
+      })
+      .catch((caught) => setBackendError(caught instanceof Error ? caught.message : "Unable to load backend records."));
+  }, []);
+
+  useEffect(() => {
+    const refreshNotificationCount = () => {
+      listNotifications()
+        .then((items) => setNotificationCount(items.filter((item) => !item.read).length))
+        .catch((caught) => setBackendError(caught instanceof Error ? caught.message : "Unable to refresh notifications."));
+    };
+    window.addEventListener("backend-notifications-change", refreshNotificationCount);
+    return () => window.removeEventListener("backend-notifications-change", refreshNotificationCount);
+  }, []);
 
   const filteredDonations = donations.filter((food) => {
     const matchesSearch =
@@ -66,7 +114,7 @@ export default function NGODashboard() {
     return matchesSearch && matchesCategory;
   });
 
-  const handleFoodRequest = (e: FormEvent<HTMLFormElement>) => {
+  const handleFoodRequest = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
     if (!selectedFood) return;
@@ -88,39 +136,43 @@ export default function NGODashboard() {
       return;
     }
 
-    const newRequest: FoodRequest = {
-    id: Date.now(),
-    foodName: selectedFood.name,
-    quantity,
-    beneficiaries: people,
-    message: requestMessage,
-    status: "Pending",
-    requestedAt: new Date().toLocaleString("en-IN"),
-    };
-
-    setRequests((previous) => [...previous, newRequest]);
-    publishCoordinatorNotification({
-      eventKey: `ngo-food-request-${newRequest.id}`,
-      category: "ngo-request",
-      title: "New NGO food request",
-      message: `An NGO requested ${newRequest.quantity} units of ${newRequest.foodName} for ${newRequest.beneficiaries} beneficiaries.`,
-      targetPage: "NGO Requests",
-    });
-    publishCoordinatorNotification({
-      eventKey: `ngo-food-request-approval-${newRequest.id}`,
-      category: "approval",
-      title: "NGO request needs approval",
-      message: `A request for ${newRequest.quantity} units of ${newRequest.foodName} is awaiting coordinator review.`,
-      targetPage: "NGO Requests",
-    });
-
-    setSelectedFood(null);
-    setRequestQuantity("");
-    setBeneficiaries("");
-    setRequestMessage("");
-    setActiveTab("My Requests");
-
-    alert("Food request submitted successfully!");
+    try {
+      if (!selectedFood.backendId) throw new Error("This listing is not connected to the backend.");
+      await createNgoRequest({
+        donationId: selectedFood.backendId,
+        quantity,
+        beneficiaries: people,
+        message: requestMessage,
+      });
+      const [donationItems, requestItems] = await Promise.all([listDonations(), listMyNgoRequests()]);
+      setDonations(donationItems.map((item, index) => ({
+        id: index + 1,
+        backendId: item.donationId,
+        name: item.name,
+        category: item.category,
+        quantity: item.remainingQuantity,
+        location: item.location,
+        expiry: new Date(item.expiryAt).toLocaleString(),
+      })));
+      setRequests(requestItems.map((item, index) => ({
+        id: index + 1,
+        requestId: item.requestId,
+        foodName: item.foodName,
+        quantity: item.quantity,
+        beneficiaries: item.beneficiaries || 0,
+        message: item.message || "",
+        status: item.status.charAt(0) + item.status.slice(1).toLowerCase(),
+        requestedAt: new Date(item.createdAt).toLocaleString(),
+      })));
+      setSelectedFood(null);
+      setRequestQuantity("");
+      setBeneficiaries("");
+      setRequestMessage("");
+      setActiveTab("My Requests");
+    } catch (caught) {
+      setBackendError(caught instanceof Error ? caught.message : "Unable to submit request.");
+      return;
+    }
   };
 
   const menu = [
@@ -128,11 +180,13 @@ export default function NGODashboard() {
     "Browse Food",
     "My Requests",
     "Deliveries",
+    "Notifications",
     "Profile",
   ];
 
   return (
     <div className="ngo-dashboard">
+      {backendError && <p className="empty-message">{backendError}</p>}
       <aside className="ngo-sidebar">
         <h2>Festive Food Rescue</h2>
         <p>NGO Panel</p>
@@ -151,7 +205,7 @@ export default function NGODashboard() {
       <main className="ngo-main">
         <header>
           <h1>{activeTab}</h1>
-          <p>Welcome to your NGO Dashboard</p>
+          <p>Welcome to your NGO Dashboard{notificationCount > 0 ? ` · ${notificationCount} unread notifications` : ""}</p>
         </header>
 
         {activeTab === "Dashboard" && (
@@ -176,12 +230,12 @@ export default function NGODashboard() {
                 <h3>
                   {requests.filter((r) => r.status === "Pending").length}
                 </h3>
-                <p>Awaiting donor response</p>
+                <p>Awaiting Coordinator review</p>
               </div>
 
               <div className="ngo-stat-card">
                 <span>Deliveries</span>
-                <h3>0</h3>
+                <h3>{deliveries.filter((delivery) => delivery.status === "DELIVERED").length}</h3>
                 <p>Completed deliveries</p>
               </div>
             </div>
@@ -222,9 +276,12 @@ export default function NGODashboard() {
                 onChange={(e) => setSelectedCategory(e.target.value)}
               >
                 <option value="All">All Categories</option>
-                <option value="Vegetarian">Vegetarian</option>
+                <option value="Meals">Meals</option>
+                <option value="Rice & Biryani">Rice & Biryani</option>
                 <option value="Bakery">Bakery</option>
-                <option value="Non-Vegetarian">Non-Vegetarian</option>
+                <option value="Fruits">Fruits</option>
+                <option value="Snacks">Snacks</option>
+                <option value="Other">Other</option>
               </select>
             </div>
 
@@ -293,7 +350,7 @@ export default function NGODashboard() {
             </div>
 
             <p>
-              <strong>Request ID:</strong> #{request.id}
+              <strong>Request ID:</strong> {request.requestId}
             </p>
 
             <p>
@@ -322,14 +379,36 @@ export default function NGODashboard() {
         {activeTab === "Deliveries" && (
           <section>
             <h2>Food Deliveries</h2>
-            <p>No active deliveries.</p>
+            {deliveries.length === 0 ? <p>No deliveries linked to your requests yet.</p> : deliveries.map((item) => (
+              <article className="ngo-history-card" key={item.assignmentId}>
+                <h3>{item.foodName}</h3>
+                <p>{item.quantity} units · Volunteer: {item.volunteerName}</p>
+                <p>Status: <strong>{item.status.replaceAll("_", " ")}</strong></p>
+                <p>Pickup: {item.pickupLocation} · Delivery: {item.deliveryLocation}</p>
+                <ol>{item.timeline.map((trackingEvent) => <li key={trackingEvent.eventId}>{trackingEvent.status.replaceAll("_", " ")} — {new Date(trackingEvent.createdAt).toLocaleString()}</li>)}</ol>
+              </article>
+            ))}
           </section>
+        )}
+
+        {activeTab === "Notifications" && (
+          <RoleNotifications onNavigate={setActiveTab} />
         )}
 
         {activeTab === "Profile" && (
           <section>
             <h2>NGO Profile</h2>
-            <p>Manage your organisation details here.</p>
+            <p>Organization account details</p>
+            <dl>
+              <dt>Contact person</dt><dd>{profile.name}</dd>
+              <dt>Email</dt><dd>{profile.email}</dd>
+              <dt>Organization</dt><dd>{profile.businessName || "Not provided"}</dd>
+              <dt>Registration number</dt><dd>{profile.registrationNumber || "Not provided"}</dd>
+              <dt>Phone</dt><dd>{profile.phone || "Not provided"}</dd>
+              <dt>Address</dt><dd>{profile.address || "Not provided"}</dd>
+              <dt>Service area</dt><dd>{profile.serviceArea || "Not provided"}</dd>
+              <dt>People served</dt><dd>{profile.peopleServed || "Not provided"}</dd>
+            </dl>
           </section>
         )}
       </main>

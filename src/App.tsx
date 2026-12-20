@@ -1,7 +1,14 @@
 
 import { useEffect, useState } from "react";
 import CoordinatorNotifications from "./CoordinatorNotifications";
-import { getCoordinatorNotifications, publishCoordinatorNotification, subscribeCoordinatorNotifications } from "./notificationService";
+import {
+  createAssignment,
+  decideNgoRequest,
+  listDonations,
+  listNgoRequests,
+  listNotifications,
+  listTracking,
+} from "./backendApi";
 import "./App.css";
 
 export type RegisteredAccount = {
@@ -24,14 +31,16 @@ type AppProps = {
   accounts: RegisteredAccount[];
   onUpdateAccountStatus: (
     email: string,
-    status: "Approved" | "Rejected"
-  ) => void;
+    status: "Approved" | "Rejected",
+    reason?: string
+  ) => void | Promise<void>;
   onSignOut: () => void;
 };
 
 
 type FoodItem = {
   id: number;
+  backendId?: string;
   name: string;
   donor: string;
   quantity: number;
@@ -45,8 +54,8 @@ type FoodItem = {
 };
 type NGORequest = {
   id: number;
+  backendId?: string;
   ngo: string;
-  contact: string;
   location: string;
   food: string;
   meals: number;
@@ -55,6 +64,7 @@ type NGORequest = {
 };
 type Volunteer = {
   id: number;
+  backendId?: string;
   name: string;
   phone: string;
   location: string;
@@ -63,47 +73,10 @@ type Volunteer = {
   assignedPickup: string;
 };
 
-const initialVolunteers: Volunteer[] = [
-  {
-    id: 1,
-    name: "Amit Sharma",
-    phone: "9876543210",
-    location: "Hadapsar, Pune",
-    availability: "Available",
-    status: "Active",
-    assignedPickup: "Fresh Vegetable Meals"
-  },
-  {
-    id: 2,
-    name: "Priya Patil",
-    phone: "9876543211",
-    location: "Kharadi, Pune",
-    availability: "Busy",
-    status: "Active",
-    assignedPickup: "Veg Biryani"
-  },
-  {
-    id: 3,
-    name: "Rahul Joshi",
-    phone: "9876543212",
-    location: "Viman Nagar, Pune",
-    availability: "Available",
-    status: "Active",
-    assignedPickup: "Not Assigned"
-  },
-  {
-    id: 4,
-    name: "Sneha Kulkarni",
-    phone: "9876543213",
-    location: "Mundhwa, Pune",
-    availability: "Unavailable",
-    status: "Inactive",
-    assignedPickup: "Not Assigned"
-  }
-];
-
 type FoodTracking = {
   id: number;
+  backendId?: string;
+  requestId?: string;
   food: string;
   donor: string;
   ngo: string;
@@ -114,166 +87,44 @@ type FoodTracking = {
   status: "Pending" | "Picked Up" | "In Transit" | "Delivered" | "Delayed" | "Unsuccessful";
 };
 
-const initialFoodTracking: FoodTracking[] = [
-  {
-    id: 1,
-    food: "Fresh Vegetable Meals",
-    donor: "Royal Celebration Hall",
-    ngo: "Helping Hands Foundation",
-    volunteer: "Amit Sharma",
-    pickupLocation: "Koregaon Park, Pune",
-    deliveryLocation: "Hadapsar, Pune",
-    meals: 120,
-    status: "Pending"
-  },
-  {
-    id: 2,
-    food: "Veg Biryani & Raita",
-    donor: "Spice Garden Restaurant",
-    ngo: "Hope for All Trust",
-    volunteer: "Priya Patil",
-    pickupLocation: "Viman Nagar, Pune",
-    deliveryLocation: "Kharadi, Pune",
-    meals: 85,
-    status: "In Transit"
-  },
-  {
-    id: 3,
-    food: "Fresh Bread & Bakery",
-    donor: "Daily Bread Bakery",
-    ngo: "Care & Share NGO",
-    volunteer: "Rahul Joshi",
-    pickupLocation: "Hadapsar, Pune",
-    deliveryLocation: "Mundhwa, Pune",
-    meals: 45,
-    status: "Delivered"
-  },
-  {
-    id: 4,
-    food: "Fresh Meals",
-    donor: "Royal Celebration Hall",
-    ngo: "Anand Seva Foundation",
-    volunteer: "Sneha Kulkarni",
-    pickupLocation: "Mundhwa, Pune",
-    deliveryLocation: "Hadapsar, Pune",
-    meals: 40,
-    status: "Picked Up"
-  }
-];
 
 
-const initialNGORequests: NGORequest[] = [
-  {
-    id: 1,
-    ngo: "Helping Hands Foundation",
-    contact: "Priya Sharma",
-    location: "Hadapsar, Pune",
-    food: "Vegetable Meals",
-    meals: 50,
-    date: "17 Dec 2026",
-    status: "Pending",
-  },
-  {
-    id: 2,
-    ngo: "Hope for All Trust",
-    contact: "Rahul Patil",
-    location: "Kharadi, Pune",
-    food: "Veg Biryani",
-    meals: 35,
-    date: "17 Dec 2026",
-    status: "Pending",
-  },
-  {
-    id: 3,
-    ngo: "Care & Share NGO",
-    contact: "Sneha Joshi",
-    location: "Viman Nagar, Pune",
-    food: "Bakery Items",
-    meals: 25,
-    date: "16 Dec 2026",
-    status: "Approved",
-  },
-  {
-    id: 4,
-    ngo: "Anand Seva Foundation",
-    contact: "Amit Kulkarni",
-    location: "Mundhwa, Pune",
-    food: "Fresh Meals",
-    meals: 40,
-    date: "16 Dec 2026",
-    status: "Rejected",
-  },
-];
-
-
-const foodItems: FoodItem[] = [
-  {
-    id: 1,
-    name: "Fresh Vegetable Meals",
-    donor: "Royal Celebration Hall",
-    quantity: 120,
-    location: "Koregaon Park, Pune",
-    time: "2 hours left",
-    status: "Available",
-    category: "Meals",
-  },
-  {
-    id: 2,
-    name: "Veg Biryani & Raita",
-    donor: "Spice Garden Restaurant",
-    quantity: 85,
-    location: "Viman Nagar, Pune",
-    time: "3 hours left",
-    status: "Available",
-    category: "Meals",
-  },
-  {
-    id: 3,
-    name: "Fresh Bread & Bakery",
-    donor: "Daily Bread Bakery",
-    quantity: 45,
-    location: "Hadapsar, Pune",
-    time: "1 hour left",
-    status: "Urgent",
-    category: "Bakery",
-  },
-];
 
 function App({ accounts, onUpdateAccountStatus, onSignOut }: AppProps) {
   const [activePage, setActivePage] = useState("Dashboard");
   const [showNotifications, setShowNotifications] = useState(false);
 
-const [notifications, setNotifications] = useState(getCoordinatorNotifications);
-
-  useEffect(() => subscribeCoordinatorNotifications(() => {
-    setNotifications(getCoordinatorNotifications());
-  }), []);
+  const [notifications, setNotifications] = useState<
+    Array<{ id: string; eventKey: string; category: string; title: string; message: string; createdAt: string; read: boolean; audience: "Coordinator"; targetPage?: string }>
+  >([]);
+  const [backendError, setBackendError] = useState("");
 
   const unreadCount = notifications.filter((notification) => !notification.read).length;
 
+
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [ngoRequests, setNgoRequests] =
-  useState<NGORequest[]>(initialNGORequests);
+  useState<NGORequest[]>([]);
 
   const [ngoSearch, setNgoSearch] = useState("");
   const [ngoFilter, setNgoFilter] = useState("All");
 
-  const updateNGOStatus = (
+  const updateNGOStatus = async (
     id: number,
     status: NGORequest["status"]
   ) => {
     const request = ngoRequests.find((item) => item.id === id);
-    setNgoRequests((previous) =>
-      previous.map((item) => item.id === id ? { ...item, status } : item)
-    );
-    if (request) {
-      publishCoordinatorNotification({
-        eventKey: `ngo-request-status-${request.id}-${status.toLowerCase()}`,
-        category: "approval",
-        title: `NGO request ${status.toLowerCase()}`,
-        message: `${request.ngo}'s request for ${request.meals} meals of ${request.food} was ${status.toLowerCase()}.`,
-        targetPage: "NGO Requests",
-      });
+    if (!request?.backendId) return;
+    try {
+      await decideNgoRequest(
+        request.backendId,
+        status === "Approved" ? "APPROVED" : "REJECTED"
+      );
+      setNgoRequests((previous) =>
+        previous.map((item) => item.id === id ? { ...item, status } : item)
+      );
+    } catch (caught) {
+      setBackendError(caught instanceof Error ? caught.message : "Unable to decide request.");
     }
   };
 
@@ -292,11 +143,13 @@ const filteredNGORequests = ngoRequests.filter((request) => {
 });
 
 const [volunteers, setVolunteers] =
-  useState<Volunteer[]>(initialVolunteers);
+  useState<Volunteer[]>([]);
 
 const [volunteerSearch, setVolunteerSearch] = useState("");
 
 const [volunteerFilter, setVolunteerFilter] = useState("All");
+const [selectedRequestId, setSelectedRequestId] = useState("");
+const [foodTracking, setFoodTracking] = useState<FoodTracking[]>([]);
 
 const filteredVolunteers = volunteers.filter((volunteer) => {
   const matchesSearch =
@@ -310,23 +163,48 @@ const filteredVolunteers = volunteers.filter((volunteer) => {
   return matchesSearch && matchesFilter;
 });
 
-const updateVolunteerAvailability = (
-  id: number,
-  availability: string
-) => {
-  setVolunteers((previous) =>
-    previous.map((volunteer) =>
-      volunteer.id === id
-        ? { ...volunteer, availability }
-        : volunteer
-    )
-  );
+
+const assignedRequestIds = new Set(foodTracking.map((item) => item.requestId).filter(Boolean));
+const assignableRequests = ngoRequests.filter((request) =>
+  request.status === "Approved" &&
+  request.backendId &&
+  !assignedRequestIds.has(request.backendId)
+);
+
+const assignVolunteer = async (volunteer: Volunteer, requestId: string) => {
+  const selectedRequest = assignableRequests.find((request) => request.backendId === requestId);
+  if (!selectedRequest || !volunteer.backendId) {
+    setBackendError("Select an approved request and an available volunteer.");
+    return;
+  }
+  try {
+    const result = await createAssignment(requestId, volunteer.backendId);
+    const assignment = result.data;
+    setFoodTracking((previous) => [...previous, {
+      id: previous.length + 1,
+      backendId: assignment.assignmentId,
+      requestId: assignment.requestId,
+      food: assignment.foodName,
+      donor: assignment.donorName,
+      ngo: assignment.ngoName,
+      volunteer: assignment.volunteerName,
+      pickupLocation: assignment.pickupLocation,
+      deliveryLocation: assignment.deliveryLocation,
+      meals: assignment.quantity,
+      status: "Pending",
+    }]);
+    setVolunteers((previous) =>
+      previous.map((item) => item.id === volunteer.id
+        ? { ...item, availability: "Busy", assignedPickup: selectedRequest.food }
+        : item)
+    );
+    setSelectedRequestId("");
+    setBackendError("");
+    window.dispatchEvent(new Event("backend-notifications-change"));
+  } catch (caught) {
+    setBackendError(caught instanceof Error ? caught.message : "Unable to create assignment.");
+  }
 };
-const [foodTracking, setFoodTracking] =
-  useState<FoodTracking[]>(initialFoodTracking);
-
-
-
 const [trackingSearch, setTrackingSearch] = useState("");
 
 const [trackingFilter, setTrackingFilter] = useState("All");
@@ -345,26 +223,6 @@ const filteredTracking = foodTracking.filter((item) => {
 
   return matchesSearch && matchesFilter;
 });
-
-const updateTrackingStatus = (
-  id: number,
-  status: FoodTracking["status"]
-) => {
-  const trackedItem = foodTracking.find((item) => item.id === id);
-  setFoodTracking((previous) =>
-    previous.map((item) => item.id === id ? { ...item, status } : item)
-  );
-  if (trackedItem && trackedItem.status !== status) {
-    const isDelivery = status === "Delivered" || status === "Delayed" || status === "Unsuccessful";
-    publishCoordinatorNotification({
-      eventKey: `tracking-${id}-${status.toLowerCase().replace(/\s+/g, "-")}`,
-      category: isDelivery ? (status === "Delivered" ? "delivery" : "urgent") : "pickup",
-      title: status === "Delivered" ? "Food delivery completed" : status === "Delayed" ? "Food delivery delayed" : status === "Unsuccessful" ? "Food delivery unsuccessful" : `Pickup ${status.toLowerCase()}`,
-      message: `${trackedItem.food} (${trackedItem.meals} meals) for ${trackedItem.ngo} is now ${status.toLowerCase()}.`,
-      targetPage: "Food Tracking",
-    });
-  }
-};
 
 const totalPickups = foodTracking.length;
 
@@ -386,93 +244,101 @@ const delivered = foodTracking.filter(
 
 
 
-const handleAddDonation = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setFormError("");
+  const [donations, setDonations] = useState<FoodItem[]>([]);
+  useEffect(() => {
+    Promise.all([listNotifications(), listNgoRequests(), listDonations(), listTracking()])
+      .then(([notificationItems, requestItems, donationItems, trackingItems]) => {
+        setNotifications(notificationItems.map((item) => ({
+          id: item.notificationId,
+          eventKey: item.notificationId,
+          category: item.category,
+          title: item.title,
+          message: item.message,
+          createdAt: item.createdAt,
+          read: item.read,
+          audience: "Coordinator",
+          targetPage: item.targetPage,
+        })));
+        setNgoRequests(requestItems.map((item, index) => ({
+          id: index + 1,
+          backendId: item.requestId,
+          ngo: item.ngoName,
+          location: item.location || "Location not provided",
+          food: item.foodName,
+          meals: item.quantity,
+          date: new Date(item.createdAt).toLocaleString(),
+          status: item.status === "APPROVED" ? "Approved" : item.status === "REJECTED" ? "Rejected" : "Pending",
+        })));
+        setDonations(donationItems.map((item, index) => ({
+          id: index + 1,
+          backendId: item.donationId,
+          name: item.name,
+          donor: item.donorName,
+          quantity: item.remainingQuantity,
+          location: item.location,
+          time: new Date(item.createdAt).toLocaleString(),
+          status: item.status === "AVAILABLE" ? "Available" : "Cancelled",
+          category: item.category,
+          expiryAt: item.expiryAt,
+        })));
+        setFoodTracking(trackingItems.map((item, index) => ({
+          id: index + 1,
+          backendId: item.assignmentId,
+          requestId: item.requestId,
+          food: item.foodName,
+          donor: item.donorName,
+          ngo: item.ngoName,
+          volunteer: item.volunteerName,
+          pickupLocation: item.pickupLocation,
+          deliveryLocation: item.deliveryLocation,
+          meals: item.quantity,
+          status: item.status === "PICKED_UP" ? "Picked Up"
+            : item.status === "IN_TRANSIT" ? "In Transit"
+            : item.status === "DELIVERED" ? "Delivered"
+            : item.status === "DELAYED" ? "Delayed"
+            : item.status === "UNSUCCESSFUL" ? "Unsuccessful"
+            : "Pending",
+        })));
+        setVolunteers(accounts
+          .filter((account) => account.role === "Volunteer")
+          .map((account, index) => ({
+            id: index + 1,
+            backendId: account.userId,
+            name: account.name,
+            phone: account.phone || "",
+            location: account.serviceArea || account.address || "",
+            availability: account.status !== "Approved" ? "Unavailable"
+              : trackingItems.some((tracking) => tracking.volunteerId === account.userId &&
+                !["DELIVERED", "UNSUCCESSFUL"].includes(tracking.status)) ? "Busy" : "Available",
+            status: account.status,
+            assignedPickup: trackingItems.find((tracking) =>
+              tracking.volunteerId === account.userId &&
+              !["DELIVERED", "UNSUCCESSFUL"].includes(tracking.status)
+            )?.foodName || "Not Assigned",
+          })));
+      })
+      .catch((caught) => setBackendError(caught instanceof Error ? caught.message : "Unable to load live backend records."));
+  }, [accounts, setNotifications, setNgoRequests, setDonations, setFoodTracking, setVolunteers]);
 
-    // Your existing donation code continues below...
-
-  const now = new Date();
-  const prepared = new Date(formData.preparedAt);
-  const expiry = new Date(formData.expiryAt);
-
-  if (prepared > now) {
-    setFormError("Preparation time cannot be in the future.");
-    return;
-  }
-
-  if (expiry <= now) {
-    setFormError("Expiry time must be later than the current time.");
-    return;
-  }
-
-  if (expiry <= prepared) {
-    setFormError("Expiry time must be later than preparation time.");
-    return;
-  }
-
-  const newDonation: FoodItem = {
-    id: Date.now(),
-    name: formData.name,
-    donor: formData.donor,
-    quantity: Number(formData.quantity),
-    location: formData.location,
-    time: "New listing",
-    status: "Available",
-    category: formData.category,
-    preparedAt: formData.preparedAt,
-    expiryAt: formData.expiryAt,
-    safetyNotes: formData.safetyNotes,
-  };
-
-  setDonations((previous) => [newDonation, ...previous]);
-
-  publishCoordinatorNotification({
-    eventKey: `donation-${newDonation.id}`,
-    category: "donation",
-    title: "New food donation",
-    message: `${newDonation.donor} added ${newDonation.quantity} meals of ${newDonation.name}.`,
-    targetPage: "Food Donations",
-  });
-  if (expiry.getTime() - now.getTime() <= 2 * 60 * 60 * 1000) {
-    publishCoordinatorNotification({
-      eventKey: `donation-expiry-${newDonation.id}`,
-      category: "urgent",
-      title: "Food approaching expiry",
-      message: `${newDonation.name} from ${newDonation.donor} is due to expire within two hours.`,
-      targetPage: "Food Donations",
-    });
-  }
-
-  setFormData({
-    name: "",
-    donor: "",
-    quantity: "",
-    location: "",
-    category: "Meals",
-    preparedAt: "",
-    expiryAt: "",
-    safetyNotes: "",
-  });
-
-  setShowAddForm(false);
-};
-
-  const [donations, setDonations] = useState<FoodItem[]>(foodItems);
-  const [formError, setFormError] = useState("");
-  const [showAddForm, setShowAddForm] = useState(false);
-
-  const [formData, setFormData] = useState({
-    name: "",
-    donor: "",
-    quantity: "",
-    location: "",
-    category: "Meals",
-    preparedAt: "",
-    expiryAt: "",
-    safetyNotes: "",
-  });
-
+  useEffect(() => {
+    const refreshNotificationList = () => {
+      listNotifications()
+        .then((items) => setNotifications(items.map((item) => ({
+          id: item.notificationId,
+          eventKey: item.notificationId,
+          category: item.category,
+          title: item.title,
+          message: item.message,
+          createdAt: item.createdAt,
+          read: item.read,
+          audience: "Coordinator",
+          targetPage: item.targetPage,
+        }))))
+        .catch((caught) => setBackendError(caught instanceof Error ? caught.message : "Unable to refresh notifications."));
+    };
+    window.addEventListener("backend-notifications-change", refreshNotificationList);
+    return () => window.removeEventListener("backend-notifications-change", refreshNotificationList);
+  }, []);
   const filteredFood = donations.filter((food) => {
     const matchesSearch =
       food.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -585,6 +451,7 @@ const pendingNGORequests = ngoRequests.filter(
 
   return (
     <div className="app-layout">
+      {backendError && <p className="empty-message" style={{ position: "fixed", zIndex: 20 }}>{backendError}</p>}
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-icon">♻</div>
@@ -708,148 +575,17 @@ const pendingNGORequests = ngoRequests.filter(
             <p>
               {activePage === "Dashboard"
                 ? "Here's what's happening with food donations and rescue activities today."
-                : "Add surplus food, review available meals and manage donation details."}
+                : "Review donor-submitted food listings and their current availability."}
             </p>
             <button
               className="primary-button"
-              onClick={() => {
-                if (activePage === "Dashboard") {
-                  setActivePage("Food Donations");
-                  setShowAddForm(false);
-                } else {
-                  setShowAddForm(true);
-                }
-              }}
+              onClick={() => setActivePage("Food Donations")}
             >
-              {activePage === "Dashboard" ? "View Food Donations →" : "+ Add New Donation"}
+              View Food Donations →
             </button>
           </div>
           <div className="welcome-illustration">🥗</div>
-        </section>)}
-
-
-{activePage === "Food Donations" && showAddForm && (
-  <section className="panel donation-form-panel">
-    <div className="panel-heading">
-      <div>
-        <h2>Add New Food Donation</h2>
-        <p>Enter surplus food details to make it available for rescue.</p>
-      </div>
-      <button
-        className="text-button"
-        type="button"
-        onClick={() => setShowAddForm(false)}
-      >
-        ✕ Close
-      </button>
-    </div>
-
-    <form onSubmit={handleAddDonation} className="donation-form">
-      {formError && (
-      <p className="form-error full-field">
-        ⚠️ {formError}
-      </p>
-)}
-      <label>
-        Food Name *
-        <input
-          required
-          value={formData.name}
-          placeholder="Example: Vegetable Biryani"
-          onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-        />
-      </label>
-
-      <label>
-        Restaurant / Event Name *
-        <input
-          required
-          value={formData.donor}
-          placeholder="Enter donor name"
-          onChange={(e) => setFormData({ ...formData, donor: e.target.value })}
-        />
-      </label>
-
-      <label>
-        Quantity (meals) *
-        <input
-          required
-          type="number"
-          min="1"
-          value={formData.quantity}
-          placeholder="Example: 100"
-          onChange={(e) => setFormData({ ...formData, quantity: e.target.value })}
-        />
-      </label>
-
-      <label>
-        Food Category *
-        <select
-          value={formData.category}
-          onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-        >
-          <option>Meals</option>
-          <option>Rice & Biryani</option>
-          <option>Bakery</option>
-          <option>Fruits</option>
-          <option>Snacks</option>
-          <option>Other</option>
-        </select>
-      </label>
-
-      <label className="full-field">
-        Pickup Location *
-        <input
-          required
-          value={formData.location}
-          placeholder="Area, city"
-          onChange={(e) => setFormData({ ...formData, location: e.target.value })}
-        />
-      </label>
-
-      <label>
-        Preparation Date & Time *
-        <input
-          required
-          type="datetime-local"
-          value={formData.preparedAt}
-          onChange={(e) => setFormData({ ...formData, preparedAt: e.target.value })}
-          max={new Date().toISOString().slice(0, 16)}
-        />
-      </label>
-
-      <label>
-        Expiry / Safe Until *
-        <input
-          required
-          type="datetime-local"
-          value={formData.expiryAt}
-          onChange={(e) => setFormData({ ...formData, expiryAt: e.target.value })}
-          min={new Date().toISOString().slice(0, 16)}
-        />
-      </label>
-
-      <label className="full-field">
-        Food Safety Details *
-        <textarea
-          required
-          value={formData.safetyNotes}
-          placeholder="Mention storage conditions, ingredients or allergens, and handling details."
-          onChange={(e) => setFormData({ ...formData, safetyNotes: e.target.value })}
-        />
-      </label>
-
-      <div className="full-field form-actions">
-        <button type="button" className="cancel-button" onClick={() => setShowAddForm(false)}>
-          Cancel
-        </button>
-        <button type="submit" className="primary-button">
-          Save Food Donation
-        </button>
-      </div>
-    </form>
-  </section>
-)}
+        </section>        )}
 
 
         {activePage === "Dashboard" && (
@@ -1089,8 +825,11 @@ const pendingNGORequests = ngoRequests.filter(
                           <span className={`ngo-status ${account.status.toLowerCase()}`}>{account.status}</span>
                           {account.status === "Pending" && (
                             <div className="ngo-action-buttons">
-                              <button className="approve-button" onClick={() => onUpdateAccountStatus(account.email, "Approved")}>Approve</button>
-                              <button className="reject-button" onClick={() => onUpdateAccountStatus(account.email, "Rejected")}>Reject</button>
+                              <button className="approve-button" onClick={() => void onUpdateAccountStatus(account.email, "Approved")}>Approve</button>
+                              <button className="reject-button" onClick={() => {
+                                const reason = window.prompt("Enter a reason for rejection.");
+                                if (reason?.trim()) void onUpdateAccountStatus(account.email, "Rejected", reason.trim());
+                              }}>Reject</button>
                             </div>
                           )}
                         </div>
@@ -1185,7 +924,6 @@ const pendingNGORequests = ngoRequests.filter(
 
                       <div className="ngo-details">
                         <h3>{request.ngo}</h3>
-                        <p>Contact: {request.contact}</p>
                         <small>📍 {request.location}</small>
                       </div>
                     </div>
@@ -1303,6 +1041,19 @@ const pendingNGORequests = ngoRequests.filter(
           <option value="Busy">Busy</option>
           <option value="Unavailable">Unavailable</option>
         </select>
+        <select
+          aria-label="Approved request to assign"
+          value={selectedRequestId}
+          onChange={(event) => setSelectedRequestId(event.target.value)}
+          disabled={assignableRequests.length === 0}
+        >
+          <option value="">Select an approved request</option>
+          {assignableRequests.map((request) => (
+            <option key={request.backendId} value={request.backendId}>
+              {request.food} · {request.ngo} · {request.meals} meals
+            </option>
+          ))}
+        </select>
       </div>
 
       <div className="volunteer-list">
@@ -1326,20 +1077,15 @@ const pendingNGORequests = ngoRequests.filter(
               <span className={`volunteer-status ${volunteer.availability.toLowerCase()}`}>
                 {volunteer.availability}
               </span>
-
-              <select
-                value={volunteer.availability}
-                onChange={(e) =>
-                  updateVolunteerAvailability(
-                    volunteer.id,
-                    e.target.value
-                  )
-                }
-              >
-                <option value="Available">Available</option>
-                <option value="Busy">Busy</option>
-                <option value="Unavailable">Unavailable</option>
-              </select>
+              {volunteer.availability === "Available" && (
+                <button
+                  className="approve-button"
+                  disabled={!selectedRequestId}
+                  onClick={() => void assignVolunteer(volunteer, selectedRequestId)}
+                >
+                  Assign Selected Request
+                </button>
+              )}
             </div>
           </div>
         ))}
@@ -1450,23 +1196,6 @@ const pendingNGORequests = ngoRequests.filter(
               <span className={`tracking-status ${item.status.toLowerCase().replace(" ", "-")}`}>
                 {item.status}
               </span>
-
-              <select
-                value={item.status}
-                onChange={(e) =>
-                  updateTrackingStatus(
-                    item.id,
-                    e.target.value as FoodTracking["status"]
-                  )
-                }
-              >
-                <option value="Pending">Pending</option>
-                <option value="Picked Up">Picked Up</option>
-                <option value="In Transit">In Transit</option>
-                <option value="Delivered">Delivered</option>
-                <option value="Delayed">Delayed</option>
-                <option value="Unsuccessful">Unsuccessful</option>
-              </select>
             </div>
           </div>
         ))}
